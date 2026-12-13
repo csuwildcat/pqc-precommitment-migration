@@ -21,13 +21,13 @@ The construction uses:
 - one mandatory secp256k1 Schnorr signature slot, and
 - one or more additional slots encoded as unknown tapscript public key types that commit to future post-quantum verification keys.
 
-Under current consensus, these future-PQC slots are satisfied using non-empty dummy witness elements of the lengths defined below. In the coordinated P2MR/PQC activation described here, the same slot encodings are assigned real `SLH-DSA (SPHINCS+)`, `SHRINCS`, or other explicitly defined verification semantics while preserving the original P2MR output and script.
+Under current consensus, these future-PQC slots are satisfied using non-empty dummy witness elements of the lengths defined below. P2MR and the PQC slot rules may activate at different times, and PQC verification semantics may be activated independently for each tag while preserving the original P2MR output and script.
 
-P2MR and the PQC slot activation are part of this proposal, not independent assumptions:
+P2MR and the PQC slot rules are part of this proposal, but their activation need not be simultaneous:
 
 - P2MR outputs remove the Taproot key path and commit directly to a script-tree Merkle root.
 - Precommitment slots are script leaves created in P2MR outputs.
-- The present and future PQC verification semantics are specified as one activation package.
+- Each PQC tag may receive real verification semantics in a separate activation.
 - Existing funds can be migrated into P2MR precommitment outputs without rewriting an existing output.
 
 > NOTE: the author could have missed something that invalidates this idea, so be kind if he turns out to be retarded.
@@ -38,10 +38,11 @@ This construction covers both P2MR output formation and future-PQC slot activati
 
 - P2MR, as proposed in [BIP 360](https://bips.xyz/360), is the required output form for new quantum-safe funds. P2MR commits to a 32-byte script-tree Merkle root and has no Taproot key path to expose.
 - P2MR script leaves use leaf version `0xc0` for BIP 342 tapscript. Precommitment slots are therefore supported by P2MR from its activation onward.
-- P2MR activation and the PQC slot activation MUST be coordinated by the network upgrade that activates this proposal. Implementations MUST NOT present P2MR precommitment outputs as fully quantum safe before the PQC slot rules are active.
+- P2MR activation and PQC slot activation MAY occur at different times. PQC verification rules MUST be activated independently per tag or per scheme; partial activation of the declared tag set is supported.
+- Implementations MUST NOT present a precommitment output as fully quantum safe while any PQC tag required by its policy remains unknown and accepts a non-empty witness under BIP 342.
 - This document specifies candidate slot-key encodings for `SLH-DSA (SPHINCS+)` and `SHRINCS`. `ML-DSA`, `NTRU Prime`, and other larger key formats are out of scope.
-- Pre-activation spends use non-empty dummy witness elements for the future-PQC slots, with lengths chosen as specified in [Dummy Witness Encoding](#dummy-witness-encoding).
-- Post-activation, full future-PQC signature material is validated from the annex or another activation-defined witness location, rather than from oversized current tapscript stack elements.
+- While a tag remains unknown, spends use a non-empty dummy witness for that tag, with lengths chosen as specified in [Dummy Witness Encoding](#dummy-witness-encoding).
+- Once a tag is activated, full future-PQC signature material is validated from the annex or another activation-defined witness location, rather than from oversized current tapscript stack elements.
 
 This document does not claim that P2MR alone provides resistance to short-exposure attacks. P2MR prevents the class of long-exposure attacks caused by exposed Taproot internal keys. Real PQC slot validation is required to protect a P2MR leaf during a quantum-capable mempool or short-exposure attack.
 
@@ -76,7 +77,7 @@ These are the standardized small-signature SHA2 parameter sets. They provide dis
 - `SHRINCS-L3`: 24-byte outer public key, 660-byte stateful-path signature for `q = 1`
 - `SHRINCS-L5`: 32-byte outer public key, with a correspondingly larger stateful-path signature under the same construction
 
-These are candidate `SHRINCS` tags based on the compact outer public-key form described in the Delving Bitcoin proposal. They fit the same unknown-key precommitment pattern used here. The coordinated activation must define exact verification semantics for each enabled tag before that tag may be used for a quantum-safe spend.
+These are candidate `SHRINCS` tags based on the compact outer public-key form described in the Delving Bitcoin proposal. They fit the same unknown-key precommitment pattern used here. An activation must define exact verification semantics for each tag it enables before that tag may be used for a quantum-safe spend; tags may be enabled independently.
 
 For all of the families above, future activation must obtain the actual signature material from somewhere other than the current `sig` operand position.
 
@@ -88,7 +89,7 @@ For all of the families above, future activation must obtain the actual signatur
 - Dummy slot witness: A non-empty witness element used today to satisfy an unknown key type.
 - `SLH-DSA (SPHINCS+)` slot key: A tagged `SLH-DSA (SPHINCS+)` public key encoded so that it is an unknown tapscript public key type today.
 - `SHRINCS` slot key: A tagged `SHRINCS` outer public key encoded so that it is an unknown tapscript public key type today.
-- Activation: The coordinated P2MR/PQC soft-fork upgrade that assigns real post-quantum verification semantics to the slot-key encodings defined here.
+- Activation: A soft-fork rule change that assigns real post-quantum verification semantics to one or more slot-key tags defined here. P2MR and different tags may activate at different times.
 
 ## Slot-Key Encodings
 
@@ -215,7 +216,7 @@ where:
 
 - `<pk_ecc>` is a 32-byte x-only secp256k1 public key,
 - each `<pk_pq_i>` is either an `SLH-DSA (SPHINCS+)` slot key or a `SHRINCS` slot key as defined above,
-- each `<w_i>` is currently a non-empty dummy slot witness of the tag-appropriate length defined above,
+- under current consensus, each `<w_i>` is a non-empty dummy slot witness of the tag-appropriate length defined above; after activation, the tag's verification rules determine whether its witness and externally transported signature are valid,
 - `<sig_ecc>` is a valid BIP 340 Schnorr signature for `<pk_ecc>`.
 
 If all future-PQC slots are intended to become mandatory after activation, set `m = n`.
@@ -247,16 +248,17 @@ The migration transaction SHOULD:
 2. create at least one P2MR output with a precommitment leaf for each protected fund;
 3. place all required change into P2MR outputs under the same policy;
 4. include a classical fallback leaf only when explicit recovery or policy requirements demand it;
-5. never expose a newly created P2MR output to the public for a secp256k1-only key path before the PQC slot activation.
+5. never allow a secp256k1-only key path or fallback branch to bypass a PQC slot once its tag is activated.
 
-During the pre-activation period, P2MR removes the Taproot key-path exposure problem but the PQC slots remain placeholders. A wallet MUST describe such an output as P2MR protected against long-exposure attacks only, not as fully quantum safe.
+While a tag remains unknown, P2MR removes the Taproot key-path exposure problem but that tag remains a placeholder. A wallet MUST NOT describe an output as fully quantum safe while any PQC tag required by its policy remains unknown.
 
-After activation, P2MR validation MUST execute the PQC slot semantics in the same script leaf. A spend is fully quantum safe under this proposal only when:
+When a tag is activated, P2MR validation MUST execute that tag's PQC slot semantics in the same script leaf. For every activated tag:
 
-- the P2MR output has no key path;
-- the executed leaf requires the activated PQC signature(s);
-- the activation rules do not allow a bypass, dummy, or classical-only branch to authorize the protected funds; and
-- the migration transaction has committed every retained balance to the protected P2MR policy.
+- a valid signature succeeds and a non-empty invalid signature fails the script;
+- a dummy or other bypass cannot satisfy that tag's slot; and
+- any branch that authorizes the protected funds without satisfying that activated tag's slot is not permitted.
+
+An output is fully quantum safe under this proposal only when it has no key path, every PQC tag required by its policy is activated and satisfied, and the migration transaction has committed every retained balance to the protected P2MR policy. A still-unknown tag continues to accept a non-empty witness under BIP 342 and does not provide post-quantum authorization.
 
 ### Depth-Zero Restriction
 
@@ -278,23 +280,24 @@ Therefore, when `m = n`, the script presently enforces:
 
 An empty `<w_i>` does not increment the accumulator and therefore does not satisfy a mandatory slot.
 
+The same threshold provides incremental activation. For each activated tag, ordinary known-key verification applies: a valid signature contributes 1, while a non-empty invalid signature fails the script. A still-unknown tag retains BIP 342 behavior, so any non-empty witness contributes 1. Thus, with `m = n`, every currently activated tag requires a real valid signature and cannot be satisfied by a dummy, while each still-unknown tag requires only a non-empty dummy witness.
+
 ## Future Activation Model
 
-This proposal defines P2MR and PQC slot activation as a coordinated network upgrade.
-The upgrade MUST define the enabled slot-key tags as real post-quantum public key types.
+P2MR activation and PQC slot activation MAY be separate network upgrades and MAY occur at different times. PQC verification rules MUST be activated per tag or per scheme; partial activation of the declared tag set is supported. A tag not yet activated remains an unknown tapscript public key type and continues to follow existing BIP 342 rules, including success for a non-empty witness.
 
-The activation MUST NOT rely on enlarging the current tapscript stack-element limit for existing leaf-version `0xc0` scripts.
-It MUST validate the full future-PQC signature material from the annex or another explicitly defined witness location that is not the existing `sig` operand consumed by `OP_CHECKSIGADD`.
+Each activation MUST define the enabled slot-key tags as real post-quantum public key types. It MUST NOT rely on enlarging the current tapscript stack-element limit for existing leaf-version `0xc0` scripts. It MUST validate the full future-PQC signature material from the annex or another explicitly defined witness location that is not the existing `sig` operand consumed by `OP_CHECKSIGADD`.
 
-Under this model:
+For an activated tag:
 
 - the slot key revealed today remains unchanged,
-- the small witness element consumed by `OP_CHECKSIGADD` may remain a compact non-empty selector or handle,
-- the full future-PQC signature bytes are supplied elsewhere by the coordinated activation,
+- a valid signature causes its `OP_CHECKSIGADD` operation to succeed and contribute 1; a non-empty invalid signature fails the script,
+- the full future-PQC signature bytes are supplied elsewhere by that tag's activation,
 - the existing P2MR output and script do not need to be rewritten.
-- P2MR already removes the Taproot key path, so the activation addresses short-exposure and post-quantum authorization rather than leaving key exposure as orthogonal work.
+- For a tag that remains unknown, its `OP_CHECKSIGADD` operation retains existing BIP 342 behavior: any non-empty witness succeeds and contributes 1.
+- P2MR already removes the Taproot key path, so PQC activation addresses short-exposure and post-quantum authorization without requiring an output rewrite.
 
-For any future-PQC tag included in the precommitment set, the coordinated activation MUST define:
+For every future-PQC tag it activates, an activation MUST define:
 
 - the exact public-key form committed in script,
 - the exact signature encoding and where that signature material is transported,
@@ -302,17 +305,17 @@ For any future-PQC tag included in the precommitment set, the coordinated activa
 
 Different key families require scheme-specific verification details.
 An activation implementation MUST publish the exact public-key form, signature encoding, witness location, signature-message construction, and verification rules for every tag it enables.
-No tag may become active with only a placeholder or unconstrained verification rule.
+No tag may become active with only a placeholder or unconstrained verification rule. Tags not included in an activation remain unknown and retain their existing non-empty-witness success behavior.
 
 ## Security Model
 
 This construction only claims the following:
 
 - P2MR removes the Taproot key path and provides long-exposure resistance at the output layer.
-- Today, the P2MR script path commits to a future-PQC authorization structure while remaining spendable with dummy slot witnesses.
-- After activation, the same P2MR script path requires real `SLH-DSA (SPHINCS+)`, `SHRINCS`, or another explicitly defined post-quantum authorization for those slots.
+- A P2MR script path commits to a future-PQC authorization structure; each still-unknown tag remains spendable with a non-empty dummy witness under BIP 342.
+- For each activated tag, the same P2MR script path requires a valid `SLH-DSA (SPHINCS+)`, `SHRINCS`, or other explicitly defined post-quantum authorization, and a non-empty invalid signature fails the script.
 
-A P2MR precommitment output is therefore not safe to describe as fully quantum safe until the PQC slot activation is active and the leaf's fallback policy is disabled.
+A P2MR precommitment output is not safe to describe as fully quantum safe until every PQC tag required by its policy is activated and the corresponding signatures are required. The prohibition on dummy or bypass authorization applies to activated tags; still-unknown tags continue to accept non-empty witnesses until their own activation.
 
 ## Operational Notes
 
@@ -330,10 +333,10 @@ Every P2MR precommitment output in this document inherits that property.
 
 ## Risks And Limitations
 
-- Wallets and nodes require a coordinated P2MR and PQC activation.
-- Implementations must define exact annex or witness transport and verification semantics for every enabled PQC tag.
-- Funds moved before activation receive P2MR long-exposure protection but remain in placeholder-PQC state until activation.
-- An implementation must disable or otherwise prevent a classical-only or dummy fallback from spending funds that are intended to be quantum safe after activation.
+- P2MR and PQC tag activations may occur at different times; wallets and nodes must track activation status per tag or scheme.
+- Implementations must define exact annex or witness transport and verification semantics for each PQC tag they activate.
+- Funds moved before a tag's activation receive P2MR long-exposure protection but remain in placeholder-PQC state for that tag until activation.
+- For each activated tag, an implementation must prevent a dummy or other bypass from satisfying that tag's slot. A still-unknown tag continues to accept a non-empty witness under BIP 342.
 
 ## Conclusion
 
@@ -345,5 +348,5 @@ The resulting proposal is a complete migration path:
 - raw `SLH-DSA (SPHINCS+)` public keys fit today when tagged as unknown key types,
 - compact outer `SHRINCS` public keys can also fit today when tagged as unknown key types,
 - current spends can use non-empty dummy slot witnesses sized to satisfy the tapscript sigops budget,
-- coordinated activation enables real `SLH-DSA (SPHINCS+)` or `SHRINCS` validation using annex-backed or otherwise relocated signature material;
+- per-tag or per-scheme activation enables real `SLH-DSA (SPHINCS+)` or `SHRINCS` validation using annex-backed or otherwise relocated signature material, while unactivated tags retain current BIP 342 behavior;
 - migration places existing funds into P2MR precommitment outputs without claiming that placeholder slots are already active PQC authorization.
